@@ -1,163 +1,202 @@
+import asyncio
 import hashlib
 import io
+import json
 import os
 import re
-from decimal import Decimal, InvalidOperation
 
+import google.generativeai as genai
+import pdfplumber
 from dotenv import load_dotenv
 from eth_account import Account
 from eth_account.messages import encode_defunct
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from PyPDF2 import PdfReader
-
-# FIX: rate limiting — requires `slowapi` in requirements.txt
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.util import get_remote_address
-from slowapi.errors import RateLimitExceeded
+from PIL import Image
 
 load_dotenv()
 
-REQUIRED_KEYWORDS = ("Bill of Lading", "Shipper", "Consignee")
+# ── Config ─────────────────────────────────────────────────────────────────
 
-# FIX: CORS origins loaded from env var so production deployments work.
-# Set ALLOWED_ORIGINS="https://yourapp.vercel.app,https://yourdomain.com" in .env
-_raw_origins = os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
-ALLOWED_ORIGINS = [o.strip() for o in _raw_origins.split(",") if o.strip()]
+PRIVATE_KEY = os.getenv("SYNCROBILL_SIGNER_PRIVATE_KEY")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = "gemini-2.5-flash"
 
-EXPECTED_SERVER_SIGNER = "0xe8C9AbBf6ee89921140115f1BaE5c8feC3aF1A57"
+if GEMINI_API_KEY:
+    genai.configure(api_key=GEMINI_API_KEY)
 
-# FIX: initialise the rate limiter (5 requests/minute per IP)
-limiter = Limiter(key_func=get_remote_address, default_limits=["5/minute"])
+# ── App ────────────────────────────────────────────────────────────────────
 
-app = FastAPI(
-    title="Syncrobill B/L Validation Service",
-    version="1.3.0",
-)
-
-# Register the rate-limit error handler so exceeded requests get a clean 429
-app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=ALLOWED_ORIGINS,
-    allow_credentials=True,
+    allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+# ── PDF text extraction ────────────────────────────────────────────────────
 
-def get_signing_key() -> str:
-    private_key = os.getenv("SYNCROBILL_SIGNER_PRIVATE_KEY", "").strip()
-    if not private_key:
-        raise HTTPException(status_code=500, detail="SYNCROBILL_SIGNER_PRIVATE_KEY is not configured.")
-    return private_key
+def extract_text_from_pdf(pdf_bytes: bytes) -> str:
+    text = ""
 
-
-def extract_text_from_pdf(file_bytes: bytes) -> str:
+    # First try: digital text extraction with pdfplumber
     try:
-        reader = PdfReader(io.BytesIO(file_bytes))
-        raw_text = " ".join((page.extract_text() or "") for page in reader.pages)
-        text = " ".join(raw_text.split())
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Unable to parse PDF: {exc}") from exc
+        with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+            for page in pdf.pages:
+                page_text = page.extract_text()
+                if page_text:
+                    text += page_text + "\n"
+    except Exception as e:
+        print(f"pdfplumber extraction failed: {e}")
 
-    if not text:
-        raise HTTPException(status_code=400, detail="The uploaded PDF has no extractable text.")
-
-    return text
-
-
-def extract_amounts(text: str) -> list[Decimal]:
-    pattern = re.compile(r"(\d+[\.,]\d{1,4})")
-    matches = pattern.findall(text)
-    extracted: list[Decimal] = []
-
-    for match in matches:
+    # Second try: OCR for scanned/image PDFs (requires PyMuPDF + pytesseract)
+    if len(text.strip()) < 50:
         try:
-            extracted.append(Decimal(match.replace(",", ".")))
-        except InvalidOperation:
-            continue
+            import fitz
+            import pytesseract
 
-    return extracted
+            doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+            for page in doc:
+                pix = page.get_pixmap(dpi=200)
+                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                text += pytesseract.image_to_string(img) + "\n"
+        except ImportError:
+            print("PyMuPDF or pytesseract not installed — skipping OCR")
+        except Exception as e:
+            print(f"OCR failed: {e}")
 
+    return text.strip()
+
+# ── AI validation ──────────────────────────────────────────────────────────
+
+async def validate_with_ai(text: str, expected_amount: float) -> dict:
+    if not GEMINI_API_KEY:
+        print("No GEMINI_API_KEY found — using fallback keyword check")
+        return fallback_keyword_check(text, expected_amount)
+
+    prompt = f"""You are a trade finance document validator. Analyze the following document and determine if it is a valid Bill of Lading.
+
+A valid Bill of Lading MUST contain:
+1. The words "Bill of Lading" (or B/L)
+2. A Shipper name or company
+3. A Consignee name or company
+4. A description of goods being shipped
+5. A monetary amount close to {expected_amount} ETH equivalent
+
+Document text:
+---
+{text[:3000]}
+---
+
+Respond ONLY with a JSON object, no markdown, no backticks, no explanation:
+{{
+  "is_valid": true or false,
+  "confidence": 0.0 to 1.0,
+  "shipper": "extracted shipper name or null",
+  "consignee": "extracted consignee name or null",
+  "goods_description": "extracted goods description or null",
+  "amount_found": "extracted amount as string or null",
+  "amount_matches": true or false,
+  "rejection_reason": "reason if invalid, otherwise null"
+}}"""
+
+    try:
+        model = genai.GenerativeModel(GEMINI_MODEL)
+        loop = asyncio.get_event_loop()
+        response = await loop.run_in_executor(
+            None,
+            lambda: model.generate_content(prompt)
+        )
+        raw = response.text.strip()
+        raw = re.sub(r"```json|```", "", raw).strip()
+        return json.loads(raw)
+
+    except json.JSONDecodeError as e:
+        print(f"Gemini returned unparseable JSON: {e} — falling back to keyword check")
+        return fallback_keyword_check(text, expected_amount)
+    except Exception as e:
+        print(f"Gemini API error: {e} — falling back to keyword check")
+        return fallback_keyword_check(text, expected_amount)
+
+# ── Fallback: keyword matching ─────────────────────────────────────────────
+
+def fallback_keyword_check(text: str, expected_amount: float) -> dict:
+    text_lower = text.lower()
+    required = ["bill of lading", "shipper", "consignee"]
+    missing = [kw for kw in required if kw not in text_lower]
+
+    amount_str = str(expected_amount)
+    amount_found = amount_str in text
+
+    return {
+        "is_valid": len(missing) == 0 and amount_found,
+        "confidence": 0.6 if len(missing) == 0 else 0.0,
+        "shipper": None,
+        "consignee": None,
+        "goods_description": None,
+        "amount_found": amount_str if amount_found else None,
+        "amount_matches": amount_found,
+        "rejection_reason": f"Missing keywords: {missing}" if missing else None,
+    }
+
+# ── Routes ─────────────────────────────────────────────────────────────────
 
 @app.post("/validate-bl")
-# FIX: rate limit — 5 calls/minute per IP prevents signature farming
-@limiter.limit("5/minute")
-async def validate_bill_of_lading(
-    request: Request,
+async def validate_bl(
     file: UploadFile = File(...),
-    expected_amount: str = Form(...),
+    expected_amount: float = Form(...),
 ):
-    file_bytes = await file.read()
-    if not file_bytes:
-        raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+    if not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only PDF files are accepted")
 
-    extracted_text = extract_text_from_pdf(file_bytes)
-    missing_keywords = [keyword for keyword in REQUIRED_KEYWORDS if keyword.lower() not in extracted_text.lower()]
-    detected_amounts = extract_amounts(extracted_text)
+    pdf_bytes = await file.read()
 
-    try:
-        expected_amount_decimal = Decimal(expected_amount)
-        amount_match = any(abs(amount - expected_amount_decimal) <= Decimal("0.0001") for amount in detected_amounts)
-    except InvalidOperation:
-        amount_match = False
+    # 1. Hash the raw bytes — this is what goes on-chain
+    pdf_hash = hashlib.sha256(pdf_bytes).hexdigest()
 
-    doc_hash_bytes = hashlib.sha256(file_bytes).digest()
-    doc_hash_hex = f"0x{doc_hash_bytes.hex()}"
+    # 2. Extract text from the PDF
+    text = extract_text_from_pdf(pdf_bytes)
+    if not text:
+        raise HTTPException(status_code=400, detail="Could not extract text from PDF")
 
-    if missing_keywords or not amount_match:
-        return {
-            "valid": False,
-            "hash": doc_hash_hex,
-            "signature": None,
-            "metadata": {
-                "missing_keywords": missing_keywords,
-                "detected_amounts": [str(amount) for amount in detected_amounts],
-                "expected_amount": expected_amount,
-                "validation_errors": [
-                    *(
-                        ["Missing required Bill of Lading keywords."]
-                        if missing_keywords
-                        else []
-                    ),
-                    *(
-                        ["Expected amount not found in the PDF text."]
-                        if not amount_match
-                        else []
-                    ),
-                ],
-            },
-        }
+    # 3. Run AI validation
+    result = await validate_with_ai(text, expected_amount)
 
-    signer_key = get_signing_key()
-    signer_account = Account.from_key(signer_key)
-    if signer_account.address.lower() != EXPECTED_SERVER_SIGNER.lower():
+    if not result.get("is_valid"):
         raise HTTPException(
-            status_code=500,
-            detail=(
-                "Signer mismatch: the configured private key does not match "
-                f"SERVER_SIGNER. Expected {EXPECTED_SERVER_SIGNER}, got {signer_account.address}."
-            ),
+            status_code=400,
+            detail={
+                "message": "Bill of Lading validation failed",
+                "reason": result.get("rejection_reason", "Document does not meet requirements"),
+                "confidence": result.get("confidence", 0),
+                "details": result,
+            },
         )
 
-    signable_message = encode_defunct(primitive=doc_hash_bytes)
-    signed_message = Account.sign_message(signable_message, private_key=signer_key)
-    signature_hex = signed_message.signature.hex()
-
-    if not signature_hex.startswith("0x"):
-        signature_hex = f"0x{signature_hex}"
+    # 4. Sign the hash — proves this server validated the document
+    msg = encode_defunct(hexstr=pdf_hash)
+    signed = Account.sign_message(msg, private_key=PRIVATE_KEY)
 
     return {
         "valid": True,
-        "hash": doc_hash_hex,
-        "signature": signature_hex,
-        "metadata": {
-            "signer": signer_account.address,
-            "expected_server_signer": EXPECTED_SERVER_SIGNER,
-            "detected_amounts": [str(amount) for amount in detected_amounts],
-            "expected_amount": str(expected_amount_decimal),
+        "hash": pdf_hash,
+        "signature": signed.signature.hex(),
+        "confidence": result.get("confidence"),
+        "extracted": {
+            "shipper": result.get("shipper"),
+            "consignee": result.get("consignee"),
+            "goods": result.get("goods_description"),
+            "amount": result.get("amount_found"),
         },
+    }
+
+
+@app.get("/health")
+def health():
+    return {
+        "status": "ok",
+        "model": GEMINI_MODEL,
+        "ai_enabled": bool(GEMINI_API_KEY),
     }
