@@ -6,3 +6,7 @@ PyPDF2
 python-dotenv
 eth-account
 slowapi
+httpx
+pdfplumber
+pytesseract
+Pillow

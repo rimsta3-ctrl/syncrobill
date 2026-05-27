@@ -96,7 +96,15 @@ export default function ActionPanel({
           <div className="file-upload-meta">
             <strong>{t("actions.selectedFile")}:</strong> {blFile?.name || t("actions.noFileSelected")}
           </div>
-
+          <label>
+            Shipment ID
+            <input
+              type="text"
+              value={withdrawId || ""}
+              onChange={(e) => setWithdrawId(e.target.value)}
+              placeholder="e.g. 1"
+            />
+          </label>
           {notSellerWarning && (
             <div
               className="contract-inline-alert"
