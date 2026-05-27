@@ -1,137 +1,268 @@
-Syncrobill
-Syncrobill is a trade-finance dApp that simulates a Letter of Credit flow on Ethereum. An importer locks funds in escrow on Sepolia, an exporter uploads a Bill of Lading PDF that is validated by an AI backend and hashed on-chain, and funds are released once the document is verified.
-What the app does
+# SyncroBill
 
-Importers create a shipment and lock ETH in escrow on Sepolia.
-Exporters upload a Bill of Lading PDF. The backend validates its content (required keywords + amount match) and signs the SHA-256 hash with a server key.
-The signed hash is submitted on-chain. The contract verifies the server signature before accepting it.
-Exporters can withdraw escrowed funds once the B/L is validated.
-All shipments are mirrored to Supabase for history and document storage.
-The interface supports English, French, German, Italian, Spanish, and Arabic.
+A trade finance dApp that simulates a Letter of Credit on Ethereum. An importer locks ETH in escrow on Sepolia testnet, an exporter uploads a Bill of Lading PDF that is validated by an AI backend and hashed on-chain, and funds are released once the document passes verification.
 
-Stack
+---
 
-Frontend: React 18 + Vite + React Router
-Blockchain: Solidity 0.8.24 + Hardhat + Ethers v6
-Wallet: MetaMask on Sepolia testnet
-AI validation backend: Python + FastAPI + PyPDF2 + eth_account
-Storage and history: Supabase database + Supabase Storage
-UI helpers: Framer Motion, Lucide React
+## How It Works
 
-Project structure
-textcontracts/
-  syncrobill.sol          Escrow smart contract with B/L validation
+1. **Importer** connects MetaMask, enters the seller address and ETH amount, and clicks **Deposit Funds** — this calls `createShipment` on the smart contract and locks the ETH in escrow.
+2. **Exporter** uploads a Bill of Lading PDF. The app sends it to the FastAPI AI backend, which extracts text, runs semantic validation via Gemini (with Groq as fallback), and returns a signed SHA-256 hash if the document is valid.
+3. The signed hash is submitted on-chain via `submitBL`. The contract verifies the signature against the registered `serverSigner` address before accepting it.
+4. **Exporter** clicks **Confirm Withdrawal** — the contract checks `isValidatedByAI` and transfers the escrowed funds to the seller.
+
+---
+
+## Stack
+
+| Layer | Technology |
+|---|---|
+| Frontend | React 18, Vite, React Router, Ethers v6 |
+| Smart Contract | Solidity 0.8.24, Hardhat, Sepolia testnet |
+| Wallet | MetaMask |
+| AI Backend | Python, FastAPI, Google Gemini, Groq, pdfplumber |
+| Database | Supabase (optional) |
+| UI | Framer Motion, Lucide React |
+| Languages | English, French, German, Italian, Spanish, Arabic |
+
+---
+
+## Project Structure
+
+```
+contracts/
+  syncrobill.sol          Escrow contract with AI signature verification
+
 scripts/
   deploy.js               Hardhat deployment script (reads .env.deploy)
+
 backend/
-  main.py                 FastAPI B/L validation service
+  main.py                 FastAPI entry point — PDF extraction, validation, signing
+  validators.py           AI validation chain: Gemini → Groq → keyword fallback
+
 src/
-  App.jsx                 App routes
-  constants.js            Contract address + ABI resolver
-  supabaseClient.js       Supabase client (null-safe if unconfigured)
+  constants/
+    index.js              Contract address + ABI resolver
+    abis/Syncrobil.json   Contract ABI
   hooks/
-    useWallet.js          MetaMask connection, balance, network
+    useWallet.js          MetaMask connection, balance, network switching
     useShipment.js        On-chain shipment logic (deposit, submitBL, withdraw)
     useSupabase.js        Database reads and writes
   components/
     Terminal.jsx          Main dApp UI
     ActionPanel.jsx       Deposit / B/L upload / withdraw forms
-    ContractInfo.jsx      Current shipment state display
+    ContractInfo.jsx      Live shipment state display
     WalletStatus.jsx      Wallet connection status
     LandingPage.jsx       Landing route
     Navbar.jsx
   utils/
-    blockchain.js         Provider, contract, network helpers
+    blockchain.js         Provider, contract instance, network helpers
   i18n.jsx                Translations (en, fr, de, it, es, ar)
-  abis/
-    Syncrobil.json        Contract ABI
-generate_address.py       Derives the public address from a private key
-Prerequisites
 
-Node.js 18 or newer and npm
-Python 3.10 or newer and pip
-MetaMask browser extension
-Sepolia ETH (free from a faucet)
-A Supabase project (optional — blockchain actions work without it, but history and document storage will not)
+generate_address.py       Derives public address from a private key
+```
 
-Environment variables
-This project uses two separate .env files to keep deployment secrets away from the browser bundle.
-.env — frontend only (safe to have VITE_ prefix)
-bashVITE_CONTRACT_ADDRESS=deployed_syncrobill_contract_address
-VITE_SUPABASE_URL=your_supabase_project_url
-VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
+---
+
+## Prerequisites
+
+- Node.js 18+ and npm
+- Python 3.10+ and pip
+- MetaMask browser extension
+- Sepolia ETH — free from [sepoliafaucet.com](https://sepoliafaucet.com)
+- A Gemini API key — free at [aistudio.google.com](https://aistudio.google.com)
+- A Groq API key (optional fallback) — free at [console.groq.com](https://console.groq.com)
+- Supabase project (optional — history won't persist without it, but all blockchain actions still work)
+
+---
+
+## Environment Variables
+
+Three separate env files keep secrets in the right scope.
+
+### `.env` — frontend (Vite injects these into the browser bundle)
+
+```env
+VITE_CONTRACT_ADDRESS=0x...deployed_contract_address...
 VITE_BL_API_URL=http://localhost:8000/validate-bl
-VITE_CONTRACT_ADDRESS is optional during local development — the frontend falls back to a hardcoded Sepolia address. All VITE_* variables are injected into the browser bundle by Vite, so never put private keys here.
-.env.deploy — Hardhat scripts only (never read by Vite)
-bash# Wallet that pays gas for deployment
-DEPLOY_PRIVATE_KEY=your_deployer_wallet_private_key
+VITE_RPC_URL=https://sepolia.infura.io/v3/your_project_id
+VITE_SUPABASE_URL=your_supabase_project_url         # optional
+VITE_SUPABASE_ANON_KEY=your_supabase_anon_key       # optional
+```
 
-# Sepolia RPC endpoint (Infura, Alchemy, Ankr, etc.)
+> Never put private keys here — everything in `.env` is visible in the browser bundle.
+
+### `backend/.env` — AI backend only
+
+```env
+SYNCROBILL_SIGNER_PRIVATE_KEY=0x...server_signing_key...
+GEMINI_API_KEY=AIza...
+GROQ_API_KEY=gsk_...                                # optional
+GROQ_MODEL=llama-3.3-70b-versatile                  # optional, this is the default
+MIN_CONFIDENCE=0.75                                 # optional, default 0.75
+```
+
+To get the `SYNCROBILL_SIGNER_PRIVATE_KEY` value and its corresponding public address, run:
+
+```bash
+python generate_address.py
+```
+
+Copy the printed public address into `DEPLOY_SERVER_SIGNER` below.
+
+### `.env.deploy` — Hardhat deployment scripts only (never read by Vite)
+
+```env
+DEPLOY_PRIVATE_KEY=0x...deployer_wallet_private_key...
 DEPLOY_RPC_URL=https://sepolia.infura.io/v3/your_project_id
+DEPLOY_SERVER_SIGNER=0x...public_address_from_generate_address_py...
+```
 
-# Public address matching SYNCROBILL_SIGNER_PRIVATE_KEY in the backend
-# Run: python generate_address.py  to get this value
-DEPLOY_SERVER_SIGNER=0x...
-Backend .env — FastAPI service
-bashSYNCROBILL_SIGNER_PRIVATE_KEY=your_server_signing_private_key
-Both .env and .env.deploy are git-ignored and should never be committed.
-Install
-bash# Node dependencies
+All three files are git-ignored and must never be committed.
+
+---
+
+## Installation
+
+```bash
+# Node dependencies
 npm install --legacy-peer-deps
 
 # Python dependencies
 pip install -r requirements.txt
-Run the frontend
-bashnpm run dev
-Routes:
+```
 
-/ — landing page
-/terminal — wallet connection, shipment actions, transaction history
+---
 
-Run the backend
-The B/L validation service must be running for document submission to work.
-bashcd backend
+## Running Locally
+
+**Terminal 1 — AI backend:**
+```bash
+cd backend
 uvicorn main:app --reload
-The service listens on http://localhost:8000 by default. The frontend reads its URL from VITE_BL_API_URL.
-To confirm the signing key is correctly configured before deploying:
-bashpython generate_address.py
-This prints the public address derived from SYNCROBILL_SIGNER_PRIVATE_KEY. Copy it into DEPLOY_SERVER_SIGNER in .env.deploy.
-Deploy the smart contract
-The contract constructor takes the server signer address as a parameter. This means the AI validation key is configurable at deploy time and can be rotated later without redeployment.
-bashnpx hardhat run scripts/deploy.js --network sepolia
-The script reads DEPLOY_SERVER_SIGNER from .env.deploy and passes it to the constructor automatically. After deployment:
+```
 
-Copy the printed contract address.
-Set VITE_CONTRACT_ADDRESS in .env.
-Restart the Vite dev server if it is already running.
+The service runs at `http://localhost:8000`. Visit `/health` to confirm Gemini and Groq are active.
 
-To rotate the server signing key after deployment (no redeployment needed):
-solidity// Call from the owner wallet
-syncrobil.setServerSigner(newSignerAddress);
-Supabase setup
-When Supabase is configured, the app expects:
+**Terminal 2 — Frontend:**
+```bash
+npm run dev
+```
 
-A shipments table with columns: blockchain_id, buyer, seller, amount, bl_hash, document_url, status
-A Storage bucket named documents with public read access
+Open `http://localhost:5173`. Routes:
+- `/` — landing page
+- `/terminal` — wallet connection, shipment actions, transaction history
 
-If Supabase is not configured (env vars missing), the client is set to null and all database calls are silently skipped. Blockchain actions still work.
-Expected user flow
+---
 
-Connect MetaMask and switch to Sepolia when prompted.
-(Importer) Enter the seller address and ETH amount, then click Deposit Funds. This calls createShipment on-chain and records the shipment in Supabase.
-(Exporter) Upload a Bill of Lading PDF. The app sends it to the FastAPI backend, which checks for required keywords (Bill of Lading, Shipper, Consignee) and verifies the amount matches the escrowed value.
-If valid, the backend returns a signed SHA-256 hash. The app calls submitBL on-chain with the hash and signature. The contract verifies the signature against serverSigner.
-(Exporter) Click Confirm Withdrawal. This calls withdraw, which checks isValidatedByAI before transferring funds.
+## Deploying the Smart Contract
 
-Useful commands
-bashnpm run dev                                          # Start frontend
+The contract constructor takes the server signer address as a parameter, so the AI validation key is set at deploy time and can be rotated later without redeployment.
+
+```bash
+npx hardhat run scripts/deploy.js --network sepolia
+```
+
+After deployment:
+1. Copy the printed contract address
+2. Set `VITE_CONTRACT_ADDRESS` in `.env`
+3. Restart `npm run dev`
+
+To rotate the signing key later (no redeployment needed):
+```bash
+npx hardhat console --network sepolia
+```
+```js
+const contract = await ethers.getContractAt("Syncrobil", "YOUR_CONTRACT_ADDRESS");
+await contract.setServerSigner("0x...new_signer_address...");
+```
+
+---
+
+## AI Validation Backend
+
+The backend runs a chain of fallbacks to ensure validation always returns a result:
+
+```
+Gemini 2.5 Flash → Groq (llama-3.3-70b) → Keyword matching
+```
+
+For each uploaded PDF, the backend:
+1. Extracts text using `pdfplumber` (falls back to Tesseract OCR for scanned PDFs)
+2. Sends document text to the active AI model with a structured prompt
+3. Validates that the document contains: Bill of Lading identifier, Shipper, Consignee, goods description, and an amount matching the escrowed value
+4. Checks for fraud indicators: inconsistent dates, mismatched ports, suspicious patterns
+5. Rejects documents below the configured confidence threshold (`MIN_CONFIDENCE`)
+6. Signs the SHA-256 hash of the PDF bytes with the server private key
+
+The same PDF uploaded twice hits the in-memory cache and skips the AI call entirely.
+
+**Test the backend directly:**
+```bash
+curl -X POST http://localhost:8000/validate-bl \
+  -F "file=@your_document.pdf" \
+  -F "expected_amount=0.5"
+```
+
+A valid document returns:
+```json
+{
+  "valid": true,
+  "hash": "a3f9...",
+  "signature": "0x1c3b...",
+  "confidence": 0.95,
+  "validated_by": "gemini",
+  "extracted": {
+    "shipper": "ACME Exports Ltd",
+    "consignee": "EuroTech Imports",
+    "goods": "Electronic components",
+    "amount": "0.5",
+    "fraud_flags": []
+  }
+}
+```
+
+---
+
+## Supabase Setup
+
+When configured, the app expects:
+
+- A `shipments` table with columns: `blockchain_id`, `buyer`, `seller`, `amount`, `bl_hash`, `document_url`, `status`
+- A Storage bucket named `documents` with public read access
+
+If Supabase credentials are absent, the client is set to `null` and all database calls are silently skipped. All on-chain actions work normally without it.
+
+---
+
+## Important: Two Wallets Required for Testing
+
+The smart contract enforces role separation — the buyer who creates a shipment and the seller who submits the B/L and withdraws funds must be different addresses.
+
+To test the full flow with one browser:
+1. Create a second account in MetaMask (**Account icon → Add account**)
+2. Use Account 1 as the importer (deposit)
+3. Switch to Account 2 as the exporter (submit B/L, withdraw)
+
+The seller address entered in the importer form must match the MetaMask account used for the exporter steps.
+
+---
+
+## Useful Commands
+
+```bash
+npm run dev                                          # Start frontend
 npm run build                                        # Production build
-uvicorn backend.main:app --reload                    # Start validation backend
+uvicorn backend.main:app --reload                    # Start AI backend
 npx hardhat run scripts/deploy.js --network sepolia  # Deploy contract
 python generate_address.py                           # Verify signing key
-Current limitations
+```
 
-npm test is not wired to a real test runner. The contract has no test suite yet — the test/ folder contains Hardhat boilerplate for a different contract.
-B/L validation is keyword-based and amount-matching only. There is no semantic document understanding or OCR for scanned PDFs.
-The terminal displays the state of one shipment at a time (the latest). Switching between past shipments requires manual ID input.
-The app requires MetaMask. WalletConnect and other providers are not supported.
+---
+
+## Known Limitations
+
+- No contract test suite — the `test/` folder contains Hardhat boilerplate only
+- MetaMask only — WalletConnect and other providers are not supported
+- Validation history resets on backend restart (in-memory cache, no persistence)
+- The terminal displays one shipment at a time; switching requires manual ID input
