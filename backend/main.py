@@ -10,24 +10,36 @@ import pdfplumber
 from dotenv import load_dotenv
 from eth_account import Account
 from eth_account.messages import encode_defunct
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 
 load_dotenv()
 
 # ── Config ─────────────────────────────────────────────────────────────────
 
-PRIVATE_KEY = os.getenv("SYNCROBILL_SIGNER_PRIVATE_KEY")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-GEMINI_MODEL = "gemini-2.5-flash"
+validation_cache = {}  # in-memory cache, resets on restart
+
+PRIVATE_KEY     = os.getenv("SYNCROBILL_SIGNER_PRIVATE_KEY")
+GEMINI_API_KEY  = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL    = "gemini-2.5-flash"
+MIN_CONFIDENCE  = float(os.getenv("MIN_CONFIDENCE", "0.75"))
 
 if GEMINI_API_KEY:
     genai.configure(api_key=GEMINI_API_KEY)
 
 # ── App ────────────────────────────────────────────────────────────────────
 
+limiter = Limiter(key_func=get_remote_address)
+
 app = FastAPI()
+app.state.limiter = limiter
+
+# Without this, hitting the rate limit returns a 500 instead of a clean 429
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 app.add_middleware(
     CORSMiddleware,
@@ -77,6 +89,7 @@ async def validate_with_ai(text: str, expected_amount: float) -> dict:
         return fallback_keyword_check(text, expected_amount)
 
     prompt = f"""You are a trade finance document validator. Analyze the following document and determine if it is a valid Bill of Lading.
+The document may be in any language. Extract fields regardless of language.
 
 A valid Bill of Lading MUST contain:
 1. The words "Bill of Lading" (or B/L)
@@ -84,6 +97,9 @@ A valid Bill of Lading MUST contain:
 3. A Consignee name or company
 4. A description of goods being shipped
 5. A monetary amount close to {expected_amount} ETH equivalent
+
+Also check for fraud indicators: inconsistent dates, mismatched port names, suspicious round numbers, copy/paste artifacts, or contradictory information.
+List any suspicious findings in the fraud_flags array. If nothing suspicious, return an empty array.
 
 Document text:
 ---
@@ -99,7 +115,8 @@ Respond ONLY with a JSON object, no markdown, no backticks, no explanation:
   "goods_description": "extracted goods description or null",
   "amount_found": "extracted amount as string or null",
   "amount_matches": true or false,
-  "rejection_reason": "reason if invalid, otherwise null"
+  "rejection_reason": "reason if invalid, otherwise null",
+  "fraud_flags": ["list of suspicious findings, or empty array if none"]
 }}"""
 
     try:
@@ -124,27 +141,30 @@ Respond ONLY with a JSON object, no markdown, no backticks, no explanation:
 
 def fallback_keyword_check(text: str, expected_amount: float) -> dict:
     text_lower = text.lower()
-    required = ["bill of lading", "shipper", "consignee"]
-    missing = [kw for kw in required if kw not in text_lower]
+    required   = ["bill of lading", "shipper", "consignee"]
+    missing    = [kw for kw in required if kw not in text_lower]
 
-    amount_str = str(expected_amount)
+    amount_str   = str(expected_amount)
     amount_found = amount_str in text
 
     return {
-        "is_valid": len(missing) == 0 and amount_found,
-        "confidence": 0.6 if len(missing) == 0 else 0.0,
-        "shipper": None,
-        "consignee": None,
+        "is_valid":          len(missing) == 0 and amount_found,
+        "confidence":        0.6 if len(missing) == 0 else 0.0,
+        "shipper":           None,
+        "consignee":         None,
         "goods_description": None,
-        "amount_found": amount_str if amount_found else None,
-        "amount_matches": amount_found,
-        "rejection_reason": f"Missing keywords: {missing}" if missing else None,
+        "amount_found":      amount_str if amount_found else None,
+        "amount_matches":    amount_found,
+        "rejection_reason":  f"Missing keywords: {missing}" if missing else None,
+        "fraud_flags":       [],
     }
 
 # ── Routes ─────────────────────────────────────────────────────────────────
 
 @app.post("/validate-bl")
+@limiter.limit("10/minute")
 async def validate_bl(
+    request: Request,            # required by slowapi — must be first
     file: UploadFile = File(...),
     expected_amount: float = Form(...),
 ):
@@ -161,34 +181,52 @@ async def validate_bl(
     if not text:
         raise HTTPException(status_code=400, detail="Could not extract text from PDF")
 
-    # 3. Run AI validation
-    result = await validate_with_ai(text, expected_amount)
+    # 3. Run AI validation (use cache if same PDF was already validated)
+    if pdf_hash in validation_cache:
+        print(f"Cache hit for {pdf_hash[:12]}...")
+        result = validation_cache[pdf_hash]
+    else:
+        result = await validate_with_ai(text, expected_amount)
+        validation_cache[pdf_hash] = result
 
+    # 4. Reject invalid documents
     if not result.get("is_valid"):
         raise HTTPException(
             status_code=400,
             detail={
-                "message": "Bill of Lading validation failed",
-                "reason": result.get("rejection_reason", "Document does not meet requirements"),
+                "message":    "Bill of Lading validation failed",
+                "reason":     result.get("rejection_reason", "Document does not meet requirements"),
                 "confidence": result.get("confidence", 0),
-                "details": result,
+                "details":    result,
             },
         )
 
-    # 4. Sign the hash — proves this server validated the document
-    msg = encode_defunct(hexstr=pdf_hash)
+    # 5. Reject low-confidence results
+    if result.get("confidence", 0) < MIN_CONFIDENCE:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message":    "Document confidence too low",
+                "confidence": result.get("confidence"),
+                "threshold":  MIN_CONFIDENCE,
+            },
+        )
+
+    # 6. Sign the hash — proves this server validated the document
+    msg    = encode_defunct(hexstr=pdf_hash)
     signed = Account.sign_message(msg, private_key=PRIVATE_KEY)
 
     return {
-        "valid": True,
-        "hash": pdf_hash,
-        "signature": signed.signature.hex(),
+        "valid":      True,
+        "hash":       pdf_hash,
+        "signature":  signed.signature.hex(),
         "confidence": result.get("confidence"),
         "extracted": {
-            "shipper": result.get("shipper"),
-            "consignee": result.get("consignee"),
-            "goods": result.get("goods_description"),
-            "amount": result.get("amount_found"),
+            "shipper":     result.get("shipper"),
+            "consignee":   result.get("consignee"),
+            "goods":       result.get("goods_description"),
+            "amount":      result.get("amount_found"),
+            "fraud_flags": result.get("fraud_flags", []),
         },
     }
 
@@ -196,7 +234,8 @@ async def validate_bl(
 @app.get("/health")
 def health():
     return {
-        "status": "ok",
-        "model": GEMINI_MODEL,
-        "ai_enabled": bool(GEMINI_API_KEY),
+        "status":         "ok",
+        "model":          GEMINI_MODEL,
+        "ai_enabled":     bool(GEMINI_API_KEY),
+        "min_confidence": MIN_CONFIDENCE,
     }
