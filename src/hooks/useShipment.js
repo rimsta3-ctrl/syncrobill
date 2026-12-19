@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { formatEther, getBytes, parseEther, isAddress } from "ethers";
-import { getContract } from "../utils/blockchain";
+import { EXPECTED_NETWORK_NAME, getContract } from "../utils/blockchain";
 
 const EMPTY_BYTES32 = `0x${"0".repeat(64)}`;
 const BL_VALIDATION_API_URL =
@@ -270,7 +270,7 @@ export function useShipment({
   const deposit = async ({ sellerAddress, depositAmount }) => {
     if (pendingAction) return;
     if (!provider)  return setError("Connect your wallet first.");
-    if (!networkOk) return setError("Wrong network. Switch to Sepolia.");
+    if (!networkOk) return setError(`Wrong network. Switch to ${EXPECTED_NETWORK_NAME}.`);
     if (!depositAmount || Number(depositAmount) <= 0)
       return setError("Enter a valid ETH amount.");
     if (!sellerAddress || !isAddress(sellerAddress))
@@ -313,7 +313,7 @@ export function useShipment({
 
   const submitBL = async ({ blFile, currentShipmentId }) => {
     if (!signer)    return setError("Connect your wallet first.");
-    if (!networkOk) return setError("Wrong network. Switch to Sepolia.");
+    if (!networkOk) return setError(`Wrong network. Switch to ${EXPECTED_NETWORK_NAME}.`);
     if (!blFile || blFile.type !== "application/pdf")
       return setError("Please select a valid PDF file.");
 
@@ -408,7 +408,7 @@ export function useShipment({
     const targetId = (withdrawId || shipment.id || "").toString();
 
     if (!signer)    return setError("Connect your wallet first.");
-    if (!networkOk) return setError("Wrong network. Switch to Sepolia.");
+    if (!networkOk) return setError(`Wrong network. Switch to ${EXPECTED_NETWORK_NAME}.`);
     if (!targetId || Number(targetId) < 1)
       return setError("Enter a valid shipment ID.");
 

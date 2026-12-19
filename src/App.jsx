@@ -3,7 +3,7 @@ import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 import LandingPage from './components/LandingPage';
 import Terminal from './components/Terminal';
 import { LanguageProvider } from './i18n';
-import { EXPECTED_CHAIN_ID_HEX, ensureSepoliaNetwork } from './utils/blockchain';
+import { EXPECTED_CHAIN_ID_HEX, ensureExpectedNetwork } from './utils/blockchain';
 import './Prestige.css';
 import contractABI from './abis/Syncrobil.json';
 import { CONTRACT_ADDRESS } from './constants';
@@ -24,7 +24,7 @@ function App() {
         const currentChainId = await window.ethereum.request({ method: 'eth_chainId' });
 
         if (currentChainId?.toLowerCase() !== EXPECTED_CHAIN_ID_HEX) {
-          await ensureSepoliaNetwork();
+          await ensureExpectedNetwork();
         }
       } catch (error) {
         console.error('MetaMask bootstrap skipped:', error);

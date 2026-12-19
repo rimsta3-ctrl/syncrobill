@@ -1,0 +1,73 @@
+# Full local stack: Hardhat chain + contract deployment + backend + frontend.
+#   docker compose up --build
+#
+# The contract address is the one the first deployment on a fresh Hardhat node
+# always gets (see scripts/deploy-local.js).
+x-contract-address: &contract-address "0x5FbDB2315678afecb367f032d93F642f64180aa3"
+
+services:
+  chain:
+    build:
+      context: .
+      dockerfile: Dockerfile.hardhat
+    image: syncrobill-chain
+    ports:
+      # Local only: the accounts of a Hardhat node have publicly known keys
+      - "127.0.0.1:8545:8545"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch("http://127.0.0.1:8545", {method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({jsonrpc: "2.0", id: 1, method: "eth_chainId", params: []})})
+          .then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))
+      interval: 5s
+      timeout: 5s
+      start_period: 20s
+      retries: 12
+
+  # One-shot: deploys the contract, prints its address, then exits with code 0
+  deploy:
+    image: syncrobill-chain
+    build:
+      context: .
+      dockerfile: Dockerfile.hardhat
+    command: ["npx", "hardhat", "run", "scripts/deploy-local.js", "--network", "localhost"]
+    env_file: backend/.env
+    environment:
+      LOCAL_RPC_URL: http://chain:8545
+    depends_on:
+      chain:
+        condition: service_healthy
+    restart: "no"
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: syncrobill-backend
+    env_file: backend/.env
+    ports:
+      - "8000:8000"
+    depends_on:
+      chain:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: .
+      args:
+        VITE_CHAIN_ID: "31337"
+        VITE_RPC_URL: http://localhost:8545
+        VITE_CONTRACT_ADDRESS: *contract-address
+        VITE_BL_API_URL: http://localhost:8000/validate-bl
+        VITE_SUPABASE_URL: ${VITE_SUPABASE_URL:-}
+        VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY:-}
+    image: syncrobill-frontend
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend

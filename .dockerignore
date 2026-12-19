@@ -1,0 +1,16 @@
+.git
+.github
+**/node_modules
+dist
+**/.env
+**/.env.*
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+venv
+.venv
+artifacts
+cache
+coverage
+backend/check.py
+backend/test_env.py

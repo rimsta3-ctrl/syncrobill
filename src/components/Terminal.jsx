@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ExternalLink, FileText } from "lucide-react";
 import { CONTRACT_ADDRESS } from "../constants";
+import { EXPECTED_CHAIN_ID, EXPECTED_NETWORK_NAME, IS_SEPOLIA } from "../utils/blockchain";
 import { useTranslation } from "../i18n";
 import { useWallet }   from "../hooks/useWallet";
 import { useShipment } from "../hooks/useShipment";
@@ -234,7 +235,9 @@ function Terminal() {
 
         {!wallet.networkOk && wallet.account && (
           <div className="network-alert card">
-            {t("terminal.errors.wrongNetwork")}
+            {IS_SEPOLIA
+              ? t("terminal.errors.wrongNetwork")
+              : `${t("wallet.wrongNetwork")}: ${EXPECTED_NETWORK_NAME} (Chain ID: ${EXPECTED_CHAIN_ID})`}
           </div>
         )}
 

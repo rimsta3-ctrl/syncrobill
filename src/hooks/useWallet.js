@@ -4,7 +4,7 @@ import {
   getProvider,
   getContract,
   EXPECTED_CHAIN_ID,
-  ensureSepoliaNetwork,
+  ensureExpectedNetwork,
 } from "../utils/blockchain";
 
 /**
@@ -63,7 +63,7 @@ export function useWallet() {
       const providerInstance = getProvider();
       const network = await providerInstance.getNetwork();
       if (network.chainId !== EXPECTED_CHAIN_ID) {
-        await ensureSepoliaNetwork();
+        await ensureExpectedNetwork();
       }
       await providerInstance.send("eth_requestAccounts", []);
       const signerInstance = await providerInstance.getSigner();

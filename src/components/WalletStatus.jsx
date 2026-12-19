@@ -1,5 +1,6 @@
 import React from "react";
 import { useTranslation } from "../i18n";
+import { EXPECTED_NETWORK_NAME, IS_SEPOLIA } from "../utils/blockchain";
 
 function shortAddress(address) {
   if (!address) return "-";
@@ -12,13 +13,13 @@ export default function WalletStatus({ address, balance, networkOk, onConnect, e
   const networkLabel = !isConnected
     ? "..."
     : networkOk
-      ? t("wallet.expectedNetwork")
+      ? (IS_SEPOLIA ? t("wallet.expectedNetwork") : EXPECTED_NETWORK_NAME)
       : t("wallet.wrongNetwork");
 
   return (
     <div className="wallet-status card">
       <div className="info balance">
-        <strong>{t("wallet.balance")}:</strong> {balance} SEP
+        <strong>{t("wallet.balance")}:</strong> {balance} {IS_SEPOLIA ? "SEP" : "ETH"}
       </div>
       <div className="info network">
         <strong>{t("wallet.network")}:</strong>
@@ -27,8 +28,8 @@ export default function WalletStatus({ address, balance, networkOk, onConnect, e
           {isConnected && networkOk ? (
             <span
               className="network-live-badge"
-              aria-label="Sepolia live connection"
-              title="Sepolia live connection"
+              aria-label={`${EXPECTED_NETWORK_NAME} live connection`}
+              title={`${EXPECTED_NETWORK_NAME} live connection`}
             />
           ) : null}
         </span>
