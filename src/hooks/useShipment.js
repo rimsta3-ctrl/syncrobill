@@ -35,6 +35,24 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = BL_API_TIMEOUT_MS
   }
 }
 
+// FastAPI sends `detail` as a string, an object or a list: always show text
+function describeValidationError(detail) {
+  if (typeof detail === "string") return detail;
+  return [detail?.message, detail?.reason].filter(Boolean).join(": ") || "AI validation service unavailable.";
+}
+
+const EMPTY_SHIPMENT = {
+  id: "",
+  status: 0,
+  blHash: "",
+  isValidatedByAI: false,
+  depositedAmount: "0",
+  buyer: "",
+  seller: "",
+  deadline: 0,     // Unix timestamp, 0 while unknown
+  refunded: false,
+};
+
 /**
  * useShipment
  *
@@ -42,11 +60,11 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = BL_API_TIMEOUT_MS
  *   - Lecture de l'état d'un shipment via l'API REST du backend
  *   - createShipment (deposit)
  *   - submitBL  (validation IA + signature on-chain)
- *   - withdraw
+ *   - withdraw (vendeur) et refund (acheteur, après la date limite)
  *   - Écoute de l'event on-chain BLValidated
  *
  * Ce hook ne sait rien de Supabase (il expose des callbacks
- * optionnels `onDepositSuccess`, `onBLSuccess`, `onWithdrawSuccess`
+ * optionnels `onDepositSuccess`, `onBLSuccess`, `onWithdrawSuccess`, `onRefundSuccess`
  * que Terminal branche sur useSupabase).
  */
 export function useShipment({
@@ -57,15 +75,9 @@ export function useShipment({
   onDepositSuccess,
   onBLSuccess,
   onWithdrawSuccess,
+  onRefundSuccess,
 } = {}) {
-  const [shipment, setShipment] = useState({
-    id: "",
-    status: 0,
-    blHash: "",
-    isValidatedByAI: false,
-    depositedAmount: "0",
-    seller: "",
-  });
+  const [shipment, setShipment] = useState(EMPTY_SHIPMENT);
   const [escrowBalance,  setEscrowBalance]  = useState("0");
   const [pendingAction,  setPendingAction]  = useState("");
   const [loadingContract, setLoadingContract] = useState(false);
@@ -85,7 +97,10 @@ export function useShipment({
     blHash: h = "",
     isValidatedByAI: ai = false,
     depositedAmount: amt = "0",
+    buyer = "",
     seller: sel = "",
+    deadline = 0,
+    refunded = false,
   } = {}) => {
     setShipment({
       id:              id ? String(id) : "",
@@ -93,7 +108,10 @@ export function useShipment({
       blHash:          normalizeHash(h),
       isValidatedByAI: Boolean(ai),
       depositedAmount: String(amt ?? "0"),
+      buyer:           buyer ? buyer.toLowerCase() : "",
       seller:          sel ? sel.toLowerCase() : "",
+      deadline,
+      refunded,
     });
   }, []);
 
@@ -104,7 +122,10 @@ export function useShipment({
       blHash:          data?.billOfLadingHash,
       isValidatedByAI: data?.isValidatedByAI,
       depositedAmount: data?.value,
+      buyer:           data?.buyer,
       seller:          data?.seller,
+      deadline:        data?.deadline,
+      refunded:        data?.state === 3, // the contract uses Inactive for refunds only
     });
     setEscrowBalance(data?.state === 1 ? data.value : "0");
   }, [applyShipmentState]);
@@ -215,7 +236,7 @@ export function useShipment({
 
   // ---------- deposit ----------
 
-  const deposit = async ({ sellerAddress, depositAmount }) => {
+  const deposit = async ({ sellerAddress, depositAmount, deadlineDays }) => {
     if (pendingAction) return;
     if (!provider)  return setError("Connect your wallet first.");
     if (!networkOk) return setError(`Wrong network. Switch to ${EXPECTED_NETWORK_NAME}.`);
@@ -223,6 +244,8 @@ export function useShipment({
       return setError("Enter a valid ETH amount.");
     if (!sellerAddress || !isAddress(sellerAddress))
       return setError("Enter a valid seller address.");
+    if (!(Number(deadlineDays) > 0))
+      return setError("Enter a deadline of at least one day.");
 
     setPendingAction("deposit");
     setError("");
@@ -231,7 +254,8 @@ export function useShipment({
     try {
       const contract = getContract(signer);
       const buyer    = await signer.getAddress();
-      const tx       = await contract.createShipment(sellerAddress, {
+      const deadline = Math.floor(Date.now() / 1000 + Number(deadlineDays) * 86_400);
+      const tx       = await contract.createShipment(sellerAddress, deadline, {
         value: parseEther(depositAmount.toString()),
       });
       const receipt  = await tx.wait();
@@ -245,7 +269,7 @@ export function useShipment({
       applyShipmentState({ id: shipmentId, status: 1, depositedAmount: depositAmount });
       setMessage(`Shipment #${shipmentId} created.`);
 
-      await waitForShipment(shipmentId, () => true);
+      await waitForShipment(shipmentId, () => true).catch(() => null);
       await onDepositSuccess?.({ shipmentId, buyer, sellerAddress, depositAmount });
       await refresh(shipmentId);
     } catch (err) {
@@ -278,15 +302,10 @@ export function useShipment({
     setMessage("AI analysis in progress…");
 
     try {
-      // 1 — fetch the expected amount from the REST API (no MetaMask involved)
-      const data = await getShipment(shipmentId);
-      if (!data) return setError(`Shipment #${shipmentId} not found.`);
-      const expectedAmount = data.value;
-
-      // 2 — call FastAPI backend
+      // 1 — call FastAPI backend, which reads the expected amount from the contract
       const formData = new FormData();
-      formData.append("file",            blFile);
-      formData.append("expected_amount", expectedAmount);
+      formData.append("file",        blFile);
+      formData.append("shipment_id", shipmentId);
 
       // FIX: use fetchWithTimeout to avoid infinite loading if backend is slow/down
       const validationResponse = await fetchWithTimeout(BL_VALIDATION_API_URL, {
@@ -302,7 +321,7 @@ export function useShipment({
       }
 
       if (!validationResponse.ok) {
-        return setError(validationResult?.detail || "AI validation service unavailable.");
+        return setError(describeValidationError(validationResult?.detail));
       }
       if (!validationResult?.valid) {
         return setError(
@@ -317,7 +336,7 @@ export function useShipment({
       if (!/^0x[a-fA-F0-9]{64}$/.test(hashHex))
         throw new Error("Invalid bytes32 hash from validation service.");
 
-      // 3 — submit on-chain (WRITE — now we need the signer → MetaMask opens here)
+      // 2 — submit on-chain (WRITE — now we need the signer → MetaMask opens here)
       setPendingAction("blockchainSignature");
       setMessage("Blockchain signature…");
 
@@ -385,6 +404,36 @@ export function useShipment({
           ? "Not enough SepoliaETH for gas."
           : err?.shortMessage || err?.message || "Withdrawal failed.";
       setError(msg);
+      setPendingAction("");
+    }
+  };
+
+  // ---------- refund ----------
+
+  const refund = async () => {
+    const targetId = shipment.id;
+
+    if (!signer)    return setError("Connect your wallet first.");
+    if (!networkOk) return setError(`Wrong network. Switch to ${EXPECTED_NETWORK_NAME}.`);
+
+    setPendingAction("refund");
+    setError("");
+    setMessage("Sending refund request…");
+
+    try {
+      const tx = await getContract(signer).refund(BigInt(targetId));
+      await tx.wait();
+
+      setMessage(`Shipment #${targetId} refunded.`);
+      showShipment(targetId, await waitForShipment(targetId, (cur) => cur.state === 3));
+      await onRefundSuccess?.({ shipmentId: targetId });
+    } catch (err) {
+      setError(
+        err?.code === 4001 || err?.code === "ACTION_REJECTED"
+          ? "Transaction rejected in MetaMask."
+          : err?.shortMessage || err?.message || "Refund failed."
+      );
+    } finally {
       setPendingAction("");
     }
   };
@@ -476,6 +525,7 @@ export function useShipment({
     deposit,
     submitBL,
     withdraw,
+    refund,
     prepareNextShipment,
     handleCompletionPopupClose,
     clearError:   () => setError(""),

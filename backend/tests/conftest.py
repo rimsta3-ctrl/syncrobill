@@ -22,7 +22,8 @@ CONTRACT = "0x5FbDB2315678afecb367f032d93F642f64180aa3"
 SIGNER   = Account.from_key(TEST_KEY).address
 BUYER    = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
 SELLER   = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
-SHIPMENT_TYPES = ["address", "address", "uint256", "uint8", "bytes32", "bool"]
+SHIPMENT_TYPES = ["address", "address", "uint256", "uint8", "bytes32", "bool", "uint256"]
+DEADLINE       = 4102444800  # 2100-01-01
 
 
 def selector(signature: str) -> str:
@@ -70,8 +71,8 @@ class FakeContractProvider(BaseProvider):
 def provider():
     fake = FakeContractProvider()
     fake.shipments = [
-        (BUYER, SELLER, Web3.to_wei("0.5", "ether"), 1, b"\x00" * 32, False),
-        (BUYER, SELLER, Web3.to_wei("1.25", "ether"), 2, b"\xab" * 32, True),
+        (BUYER, SELLER, Web3.to_wei("0.5", "ether"), 1, b"\x00" * 32, False, DEADLINE),
+        (BUYER, SELLER, Web3.to_wei("1.25", "ether"), 2, b"\xab" * 32, True, DEADLINE),
     ]
     return fake
 

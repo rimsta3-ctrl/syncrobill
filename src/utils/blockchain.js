@@ -27,6 +27,10 @@ export function getContract(providerOrSigner) {
     throw new Error("Syncrobill ABI is missing or malformed.");
   }
 
+  if (!CONTRACT_ADDRESS) {
+    throw new Error("VITE_CONTRACT_ADDRESS is not set.");
+  }
+
   return new Contract(CONTRACT_ADDRESS, RESOLVED_CONTRACT_ABI, providerOrSigner);
 }
 

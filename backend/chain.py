@@ -6,6 +6,7 @@ Transactions that move funds stay in the browser, signed by the user in MetaMask
 
 import json
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from functools import lru_cache
@@ -19,7 +20,6 @@ from web3 import Web3
 from web3.exceptions import Web3Exception
 
 ABI_PATH     = Path(__file__).resolve().parent.parent / "src" / "abis" / "Syncrobil.json"
-ZERO_ADDRESS = "0x" + "0" * 40
 STATES       = ("Created", "Locked", "Released", "Inactive")  # enum State in the contract
 
 # ── Response models ────────────────────────────────────────────────────────
@@ -33,6 +33,7 @@ class Shipment(BaseModel):
     state: Literal["Created", "Locked", "Released", "Inactive"]
     billOfLadingHash: str = Field(description="SHA-256 of the B/L, all zeros until one is submitted")
     isValidatedByAI: bool
+    deadline: int = Field(description="Unix timestamp after which the buyer can be refunded if no B/L was validated")
 
 
 class ShipmentList(BaseModel):
@@ -80,7 +81,7 @@ class ChainReader:
         return self._call("shipmentCount")
 
     def _read_shipment(self, shipment_id: int) -> Shipment:
-        buyer, seller, value, state, bl_hash, validated = self._call("shipments", shipment_id)
+        buyer, seller, value, state, bl_hash, validated, deadline = self._call("shipments", shipment_id)
         return Shipment(
             id=shipment_id,
             buyer=buyer,
@@ -89,6 +90,7 @@ class ChainReader:
             state=STATES[state],
             billOfLadingHash="0x" + bytes(bl_hash).hex(),
             isValidatedByAI=validated,
+            deadline=deadline,
         )
 
     def shipment(self, shipment_id: int) -> Shipment | None:
@@ -121,6 +123,19 @@ def get_chain() -> ChainReader:
     if not rpc_url or not Web3.is_address(address):
         raise HTTPException(status_code=503, detail="RPC_URL or CONTRACT_ADDRESS is missing or invalid")
     return _create_reader(rpc_url, address)
+
+
+
+def require_open_shipment(chain: ChainReader, shipment_id: int) -> Shipment:
+    """The shipment, or an HTTP error if the contract would refuse a B/L for it."""
+    shipment = chain.shipment(shipment_id)
+    if shipment is None:
+        raise HTTPException(status_code=404, detail=f"Shipment {shipment_id} not found")
+    if shipment.state != "Locked":
+        raise HTTPException(status_code=409, detail=f"Shipment {shipment_id} is not awaiting a Bill of Lading")
+    if time.time() > shipment.deadline:
+        raise HTTPException(status_code=409, detail=f"The deadline of shipment {shipment_id} has passed")
+    return shipment
 
 # ── Routes ─────────────────────────────────────────────────────────────────
 

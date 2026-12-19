@@ -9,6 +9,10 @@ pragma solidity ^0.8.24;
  *   - SERVER_SIGNER n'est plus une `constant` gravée dans le bytecode.
  *   - Le owner peut la mettre à jour via setServerSigner() sans redéployer.
  *   - Un event est émis à chaque changement pour garder une trace on-chain.
+ *   - La signature du serveur couvre l'id, le hash du document et le montant :
+ *     elle ne peut pas être réutilisée pour une autre expédition.
+ *   - Chaque expédition a une date limite. Sans B/L validé avant cette date,
+ *     l'acheteur peut récupérer ses fonds avec refund().
  */
 contract Syncrobil {
     address public owner;
@@ -26,6 +30,7 @@ contract Syncrobil {
         State state;
         bytes32 billOfLadingHash;
         bool isValidatedByAI;
+        uint256 deadline; // Timestamp Unix : dernier instant où un B/L est accepté
     }
 
     mapping(uint256 => Shipment) public shipments;
@@ -37,6 +42,7 @@ contract Syncrobil {
     event BLValidated(uint256 indexed id, bytes32 documentHash);
     event PaymentReleased(uint256 indexed id, address indexed seller, uint256 amount);
     event Withdrawn(address indexed exporter, uint256 amount);
+    event Refunded(uint256 indexed id, address indexed buyer, uint256 amount);
 
     /// @notice Émis chaque fois que le owner met à jour l'adresse du signataire serveur.
     event ServerSignerUpdated(address indexed previousSigner, address indexed newSigner);
@@ -84,10 +90,13 @@ contract Syncrobil {
 
     /**
      * @dev L'acheteur crée l'expédition et bloque les fonds.
+     * @param _deadline Timestamp Unix après lequel, sans B/L validé, l'acheteur
+     *                  peut se faire rembourser.
      */
-    function createShipment(address _seller) external payable {
+    function createShipment(address _seller, uint256 _deadline) external payable {
         require(msg.value > 0, "Depot minimum requis");
         require(_seller != address(0), "Adresse vendeur invalide");
+        require(_deadline > block.timestamp, "Date limite deja passee");
 
         shipmentCount++;
         shipments[shipmentCount] = Shipment({
@@ -96,7 +105,8 @@ contract Syncrobil {
             value: msg.value,
             state: State.Locked,
             billOfLadingHash: bytes32(0),
-            isValidatedByAI: false
+            isValidatedByAI: false,
+            deadline: _deadline
         });
 
         emit ShipmentCreated(shipmentCount, msg.sender, msg.value);
@@ -106,15 +116,18 @@ contract Syncrobil {
      * @dev Soumission du B/L avec vérification cryptographique du serveur IA.
      *      Le contrat relit `serverSigner` à chaque appel — une rotation de clé
      *      prend effet immédiatement sans redéploiement.
+     *      Message signé : keccak256(abi.encodePacked(id, docHash, value)).
      */
     function submitBL(uint256 _id, bytes32 _docHash, bytes memory _signature) external {
         Shipment storage s = shipments[_id];
         require(s.state == State.Locked, "Expedition non active");
         require(msg.sender == s.seller, "Seul le vendeur peut soumettre le B/L");
+        require(block.timestamp <= s.deadline, "Date limite depassee");
 
         // Recréation du hash signé (Standard EIP-191)
+        bytes32 payloadHash = keccak256(abi.encodePacked(_id, _docHash, s.value));
         bytes32 messageHash = keccak256(
-            abi.encodePacked("\x19Ethereum Signed Message:\n32", _docHash)
+            abi.encodePacked("\x19Ethereum Signed Message:\n32", payloadHash)
         );
 
         // Extraction de l'adresse du signataire depuis la signature
@@ -147,6 +160,26 @@ contract Syncrobil {
 
         emit PaymentReleased(_id, s.seller, amount);
         emit Withdrawn(msg.sender, amount);
+    }
+
+    /**
+     * @dev L'acheteur récupère ses fonds si aucun B/L n'a été validé avant la date limite.
+     */
+    function refund(uint256 _id) external {
+        Shipment storage s = shipments[_id];
+
+        require(msg.sender == s.buyer, "Seul l'acheteur peut etre rembourse");
+        require(s.state == State.Locked, "Fonds deja liberes ou inactifs");
+        require(!s.isValidatedByAI, "Document deja valide par l'IA");
+        require(block.timestamp > s.deadline, "Date limite non atteinte");
+
+        s.state = State.Inactive;
+        uint256 amount = s.value;
+
+        (bool success, ) = payable(s.buyer).call{value: amount}("");
+        require(success, "Transfert echoue");
+
+        emit Refunded(_id, s.buyer, amount);
     }
 
     // --- Outils Cryptographiques (Internes) ---

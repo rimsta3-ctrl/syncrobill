@@ -25,7 +25,7 @@ const COMPLETION_MESSAGES = {
 };
 
 const getPriority = (tx, t) => {
-  if (tx.status === "Released")  return t("terminal.priority.none");
+  if (tx.status === "Released" || tx.status === "Refunded") return t("terminal.priority.none");
   if (tx.status === "Validated") return "AI approved";
   if (!tx.bl_hash)               return t("terminal.priority.actionRequired");
   return t("terminal.priority.readyForWithdrawal");
@@ -51,6 +51,7 @@ function Terminal() {
 
   const [sellerAddress, setSellerAddress] = useState("");
   const [depositAmount, setDepositAmount] = useState("");
+  const [deadlineDays,  setDeadlineDays]  = useState("30");
   const [blFile,        setBlFile]        = useState(null);
   const [withdrawId,    setWithdrawId]    = useState("");
 
@@ -64,6 +65,7 @@ function Terminal() {
   const onDepositSuccessRef  = useRef(null);
   const onBLSuccessRef       = useRef(null);
   const onWithdrawSuccessRef = useRef(null);
+  const onRefundSuccessRef   = useRef(null);
 
   onDepositSuccessRef.current = async (payload) => {
     addToast("info", t("terminal.messages.syncingDatabase"));
@@ -91,6 +93,11 @@ function Terminal() {
     await wallet.refreshBalance();
   };
 
+  onRefundSuccessRef.current = async (payload) => {
+    await db.recordRefund(payload);
+    await wallet.refreshBalance();
+  };
+
   // ── hook: shipment ────────────────────────────────────────────
   const shipmentHook = useShipment({
     provider:  wallet.provider,
@@ -100,6 +107,7 @@ function Terminal() {
     onDepositSuccess:  (p) => onDepositSuccessRef.current?.(p),
     onBLSuccess:       (p) => onBLSuccessRef.current?.(p),
     onWithdrawSuccess: (p) => onWithdrawSuccessRef.current?.(p),
+    onRefundSuccess:   (p) => onRefundSuccessRef.current?.(p),
   });
 
   const shipmentRefRef = useRef(shipmentHook.refresh);
@@ -156,7 +164,7 @@ function Terminal() {
   // ── valeurs dérivées ──────────────────────────────────────────
   const {
     id: currentShipmentId, status, blHash,
-    isValidatedByAI, depositedAmount, seller: shipmentSeller,
+    isValidatedByAI, depositedAmount, buyer: shipmentBuyer, seller: shipmentSeller, deadline, refunded,
   } = shipmentHook.shipment;
 
   // ── auto-refresh when current shipment ID changes ─────────────
@@ -192,6 +200,14 @@ function Terminal() {
       wallet.account.toLowerCase() === shipmentSeller;
 
   const canWithdraw = isValidatedByAI && Number(shipmentHook.escrowBalance) > 0;
+
+  const canRefund =
+    Number(status) === 1 &&
+    !isValidatedByAI &&
+    Boolean(wallet.account) &&
+    wallet.account.toLowerCase() === shipmentBuyer &&
+    deadline > 0 &&
+    Date.now() / 1000 > deadline;
 
   // ── render ────────────────────────────────────────────────────
   return (
@@ -269,6 +285,7 @@ function Terminal() {
           forceClosed={Boolean(
             shipmentHook.forceClosedStep && currentShipmentId && wallet.account
           )}
+          refunded={refunded}
           loading={shipmentHook.loadingContract}
         />
 
@@ -277,6 +294,8 @@ function Terminal() {
           setDepositAmount={setDepositAmount}
           sellerAddress={sellerAddress}
           setSellerAddress={setSellerAddress}
+          deadlineDays={deadlineDays}
+          setDeadlineDays={setDeadlineDays}
           blFile={blFile}
           onBLFileChange={(e) => setBlFile(e.target.files?.[0] || null)}
           withdrawId={withdrawId}
@@ -284,9 +303,11 @@ function Terminal() {
           currentShipmentId={currentShipmentId}
           status={status}
           isValidatedByAI={Boolean(isValidatedByAI)}
-          onDeposit={() => shipmentHook.deposit({ sellerAddress, depositAmount })}
+          onDeposit={() => shipmentHook.deposit({ sellerAddress, depositAmount, deadlineDays })}
           onSubmitBL={() => shipmentHook.submitBL({ blFile, currentShipmentId })}
           onWithdraw={() => shipmentHook.withdraw({ withdrawId })}
+          onRefund={shipmentHook.refund}
+          canRefund={canRefund}
           canWithdraw={canWithdraw}
           withdrawLocked={shipmentHook.withdrawLocked}
           isSeller={isSeller}
@@ -355,7 +376,8 @@ function Terminal() {
                       <td>
                         <span
                           className={`priority-badge ${
-                            !tx.bl_hash ? "required"
+                            tx.status === "Refunded" ? "done"
+                            : !tx.bl_hash ? "required"
                             : tx.status === "Released" ? "done"
                             : "ready"
                           }`}
@@ -367,13 +389,15 @@ function Terminal() {
                         <div className="status-cell">
                           <span
                             className={`status-badge ${
-                              tx.status === "Released" ? "released"
+                              tx.status === "Released" || tx.status === "Refunded" ? "released"
                               : tx.status === "Validated" ? "validated"
                               : "locked"
                             }`}
                           >
                             {tx.status === "Released"
                               ? t("terminal.status.released")
+                              : tx.status === "Refunded"
+                              ? t("terminal.status.refunded")
                               : tx.status === "Validated"
                               ? "Validated"
                               : t("terminal.status.locked")}

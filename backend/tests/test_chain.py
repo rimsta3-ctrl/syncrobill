@@ -1,5 +1,5 @@
 import pytest
-from conftest import BUYER, SELLER, SIGNER
+from conftest import BUYER, DEADLINE, SELLER, SIGNER
 
 from chain import get_chain, wei_to_eth
 from main import app
@@ -18,6 +18,7 @@ def test_get_shipment(client):
     assert body["state"] == "Locked"
     assert body["billOfLadingHash"] == "0x" + "00" * 32
     assert body["isValidatedByAI"] is False
+    assert body["deadline"] == DEADLINE
 
 
 def test_get_released_shipment(client):
