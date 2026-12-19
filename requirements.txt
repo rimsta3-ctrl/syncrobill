@@ -1,8 +1,20 @@
-fastapi
-uvicorn
-python-multipart
-web3
-PyPDF2
-python-dotenv
-eth-account
-slowapi
+# Web API
+fastapi==0.168.3
+uvicorn==0.58.0
+python-multipart==0.0.37
+python-dotenv==1.2.4
+slowapi==0.1.10
+
+# PDF text extraction + OCR (OCR also needs the tesseract system binary)
+pdfplumber==0.11.11
+PyMuPDF==2.3
+pytesseract==0.3.13
+Pillow==13.0.0
+
+# AI validation
+google-generativeai==0.8.6
+groq==1.7.0
+
+# Ethereum
+web3==8.0.0
+eth-account==0.14.0

@@ -15,9 +15,10 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-from validators import validate_document
-
+# Must run before importing validators, which reads its API keys at import time
 load_dotenv()
+
+from validators import validate_document  # noqa: E402
 
 # ── Config ─────────────────────────────────────────────────────────────────
 
