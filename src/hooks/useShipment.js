@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { formatEther, getBytes, parseEther, isAddress } from "ethers";
+import { getBytes, parseEther, isAddress } from "ethers";
 import { EXPECTED_NETWORK_NAME, getContract } from "../utils/blockchain";
+import { API_URL, getShipment, listShipments, waitForShipment } from "../utils/api";
 
 const EMPTY_BYTES32 = `0x${"0".repeat(64)}`;
 const BL_VALIDATION_API_URL =
-  import.meta.env.VITE_BL_API_URL || "http://localhost:8000/validate-bl";
+  import.meta.env.VITE_BL_API_URL || `${API_URL}/validate-bl`;
 
 // FIX: timeout for AI backend call (30 seconds)
 const BL_API_TIMEOUT_MS = 30_000;
@@ -34,31 +35,11 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = BL_API_TIMEOUT_MS
   }
 }
 
-async function validateBLWithAI({ file, expectedAmount }) {
-  const formData = new FormData();
-  formData.append("file", file);
-  formData.append("expected_amount", expectedAmount);
-
-  const validationResponse = await fetchWithTimeout(BL_VALIDATION_API_URL, {
-    method: "POST",
-    body: formData,
-  });
-
-  let validationResult = null;
-  try {
-    validationResult = await validationResponse.json();
-  } catch {
-    validationResult = null;
-  }
-
-  return { validationResponse, validationResult };
-}
-
 /**
  * useShipment
  *
  * Responsabilités :
- *   - Lecture de l'état d'un shipment depuis le contrat
+ *   - Lecture de l'état d'un shipment via l'API REST du backend
  *   - createShipment (deposit)
  *   - submitBL  (validation IA + signature on-chain)
  *   - withdraw
@@ -94,6 +75,7 @@ export function useShipment({
   const [error,   setError]   = useState("");
   const [message, setMessage] = useState("");
   const previousShipmentIdRef = useRef("");
+  const readErrorRef = useRef(null); // last error shown by refresh()
 
   // ---------- helpers ----------
 
@@ -115,70 +97,36 @@ export function useShipment({
     });
   }, []);
 
-  const fetchShipmentFromChain = useCallback(async (contractInstance, shipmentId) => {
-    if (!contractInstance || !shipmentId || Number(shipmentId) < 1) {
-      applyShipmentState();
-      return null;
-    }
-    const data = await contractInstance.shipments(BigInt(shipmentId)).catch(() => null);
-    const state = Number(data?.state ?? 0);
-    const escrow = state === 1 ? formatEther(data?.value ?? 0n) : "0";
-
+  const showShipment = useCallback((shipmentId, data) => {
     applyShipmentState({
       id:              shipmentId,
       status:          data?.state,
       blHash:          data?.billOfLadingHash,
       isValidatedByAI: data?.isValidatedByAI,
-      depositedAmount: formatEther(data?.value ?? 0n),
-      seller:          data?.seller || "",
+      depositedAmount: data?.value,
+      seller:          data?.seller,
     });
-    setEscrowBalance(escrow);
-    return data;
+    setEscrowBalance(data?.state === 1 ? data.value : "0");
   }, [applyShipmentState]);
 
-  const findLatestRelevantShipmentId = useCallback(async (contractInstance, walletAccount) => {
-    if (!contractInstance || !walletAccount) return "";
-
-    const normalizedAccount = walletAccount.toLowerCase();
-    let latestBuyerShipmentId = "";
-    let latestSellerActiveShipmentId = "";
-
-    try {
-      const buyerFilter = contractInstance.filters.ShipmentCreated(null, walletAccount);
-      const buyerEvents = await contractInstance.queryFilter(buyerFilter);
-      if (buyerEvents.length > 0) {
-        latestBuyerShipmentId =
-          buyerEvents[buyerEvents.length - 1].args?.[0]?.toString() || "";
-      }
-    } catch {
-      // Ignore unsupported indexed filtering and fall back to the global scan below.
+  // Reads go through the REST API. An id that does not exist yet is shown as empty.
+  const fetchShipment = useCallback(async (shipmentId) => {
+    if (!shipmentId || Number(shipmentId) < 1) {
+      applyShipmentState();
+      return null;
     }
+    const data = await getShipment(shipmentId);
+    showShipment(shipmentId, data);
+    return data;
+  }, [applyShipmentState, showShipment]);
 
-    try {
-      const createdEvents = await contractInstance.queryFilter(
-        contractInstance.filters.ShipmentCreated()
-      );
-
-      for (let i = createdEvents.length - 1; i >= 0; i--) {
-        const id = createdEvents[i].args?.[0]?.toString();
-        if (!id) continue;
-
-        const data = await contractInstance.shipments(BigInt(id)).catch(() => null);
-        if (!data) continue;
-
-        const seller = data?.seller?.toLowerCase?.() || "";
-        if (seller !== normalizedAccount) continue;
-
-        if (Number(data.state) === 1) {
-          latestSellerActiveShipmentId = id;
-          break;
-        }
-      }
-    } catch {
-      // Ignore query failures; caller will fall back to current local state.
-    }
-
-    return latestSellerActiveShipmentId || latestBuyerShipmentId || "";
+  // Latest active shipment where the account is the seller, else the latest one it created
+  const findLatestRelevantShipmentId = useCallback(async (walletAccount) => {
+    const me       = walletAccount.toLowerCase();
+    const newest   = (await listShipments()).reverse();
+    const asSeller = newest.find((s) => s.seller.toLowerCase() === me && s.state === 1);
+    const asBuyer  = newest.find((s) => s.buyer.toLowerCase() === me);
+    return String((asSeller || asBuyer)?.id ?? "");
   }, []);
 
   // ---------- refresh (called externally too) ----------
@@ -187,12 +135,10 @@ export function useShipment({
     if (!provider || !signer) return;
     try {
       setLoadingContract(true);
-      const contract = getContract(provider);
-
       let targetId = overrideId;
 
       if (!targetId && account) {
-        const latestRelevantId = await findLatestRelevantShipmentId(contract, account);
+        const latestRelevantId = await findLatestRelevantShipmentId(account);
         if (latestRelevantId) {
           targetId = latestRelevantId;
         }
@@ -222,11 +168,13 @@ export function useShipment({
         return;
       }
 
-      await fetchShipmentFromChain(contract, targetId);
+      await fetchShipment(targetId);
+      setError((cur) => (cur === readErrorRef.current ? "" : cur));
     } catch (err) {
+      // Keep the last known state on screen: the next refresh may succeed
       console.error(err);
-      applyShipmentState();
-      setEscrowBalance("0");
+      readErrorRef.current = err.message;
+      setError(err.message);
     } finally {
       setLoadingContract(false);
     }
@@ -236,7 +184,7 @@ export function useShipment({
     account,
     shipment.id,
     applyShipmentState,
-    fetchShipmentFromChain,
+    fetchShipment,
     findLatestRelevantShipmentId,
   ]);
 
@@ -286,14 +234,18 @@ export function useShipment({
       const tx       = await contract.createShipment(sellerAddress, {
         value: parseEther(depositAmount.toString()),
       });
-      await tx.wait();
+      const receipt  = await tx.wait();
 
-      const count      = await contract.shipmentCount();
-      const shipmentId = count.toString();
+      // The id comes from this transaction's own event, not from the global counter
+      const created = receipt.logs
+        .map((log) => contract.interface.parseLog(log))
+        .find((event) => event?.name === "ShipmentCreated");
+      const shipmentId = created.args.id.toString();
 
       applyShipmentState({ id: shipmentId, status: 1, depositedAmount: depositAmount });
       setMessage(`Shipment #${shipmentId} created.`);
 
+      await waitForShipment(shipmentId, () => true);
       await onDepositSuccess?.({ shipmentId, buyer, sellerAddress, depositAmount });
       await refresh(shipmentId);
     } catch (err) {
@@ -326,11 +278,10 @@ export function useShipment({
     setMessage("AI analysis in progress…");
 
     try {
-      // 1 — fetch expected amount from chain (READ — use provider, not signer)
-      // Using signer here triggers a MetaMask popup before AI validation even starts.
-      const readContract   = getContract(provider);
-      const data           = await readContract.shipments(Number(shipmentId));
-      const expectedAmount = formatEther(data?.value ?? 0n);
+      // 1 — fetch the expected amount from the REST API (no MetaMask involved)
+      const data = await getShipment(shipmentId);
+      if (!data) return setError(`Shipment #${shipmentId} not found.`);
+      const expectedAmount = data.value;
 
       // 2 — call FastAPI backend
       const formData = new FormData();
@@ -372,7 +323,7 @@ export function useShipment({
 
       const writeContract = getContract(signer);
       const tx      = await writeContract.submitBL(BigInt(shipmentId), hashHex, getBytes(signatureHex));
-      const receipt = await tx.wait();
+      await tx.wait();
 
       setShipment((cur) => ({
         ...cur,
@@ -381,13 +332,7 @@ export function useShipment({
         status:          Math.max(Number(cur.status ?? 0), 1),
       }));
 
-      const blEventSeen = receipt?.logs?.some((log) => {
-        try { return writeContract.interface.parseLog(log)?.name === "BLValidated"; }
-        catch { return false; }
-      });
-
-      await wait(blEventSeen ? 450 : 700);
-      await fetchShipmentFromChain(readContract, shipmentId);
+      showShipment(shipmentId, await waitForShipment(shipmentId, (cur) => cur.isValidatedByAI));
 
       setMessage(`Bill of Lading submitted for shipment #${shipmentId}.`);
       await onBLSuccess?.({ shipmentId, hashHex, blFile });
@@ -491,7 +436,7 @@ export function useShipment({
       if (!id) return;
       setMessage(`Shipment #${id} validated on-chain.`);
       await wait(250);
-      await fetchShipmentFromChain(contract, id);
+      await fetchShipment(id).catch(console.error);
     };
 
     const handleShipmentCreated = async (...args) => {
@@ -499,14 +444,14 @@ export function useShipment({
       const id = createdId?.toString?.() || "";
       if (!id) return;
 
-      const data = await contract.shipments(BigInt(id)).catch(() => null);
+      const data = await waitForShipment(id, () => true).catch(() => null);
       const seller = data?.seller?.toLowerCase?.() || "";
       if (!seller || seller !== account.toLowerCase()) return;
 
       setMessage(`New shipment #${id} detected.`);
       await prepareNextShipment("", id);
       await wait(150);
-      await fetchShipmentFromChain(contract, id);
+      await fetchShipment(id).catch(console.error);
     };
 
     contract.on("ShipmentCreated", handleShipmentCreated);
@@ -515,7 +460,7 @@ export function useShipment({
       contract.off("ShipmentCreated", handleShipmentCreated);
       contract.off("BLValidated", handleBLValidated);
     };
-  }, [provider, account, fetchShipmentFromChain, prepareNextShipment]);
+  }, [provider, account, fetchShipment, prepareNextShipment]);
 
   return {
     shipment,

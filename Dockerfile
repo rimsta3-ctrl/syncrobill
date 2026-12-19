@@ -9,6 +9,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --legacy-peer-deps
 
 ARG VITE_CONTRACT_ADDRESS
+ARG VITE_API_URL
 ARG VITE_BL_API_URL
 ARG VITE_RPC_URL
 ARG VITE_CHAIN_ID

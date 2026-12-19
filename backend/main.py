@@ -10,6 +10,7 @@ from eth_account import Account
 from eth_account.messages import encode_defunct
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from PIL import Image
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -18,6 +19,7 @@ from slowapi.util import get_remote_address
 # Must run before importing validators, which reads its API keys at import time
 load_dotenv()
 
+from chain import ChainUnavailable, router as chain_router  # noqa: E402
 from validators import validate_document  # noqa: E402
 
 # ── Config ─────────────────────────────────────────────────────────────────
@@ -32,7 +34,10 @@ validation_history = []  # list of past validation summaries
 
 limiter = Limiter(key_func=get_remote_address)
 
-app = FastAPI()
+app = FastAPI(
+    title="SyncroBill API",
+    description="Bill of Lading validation and read access to the Syncrobil escrow contract.",
+)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
@@ -42,6 +47,13 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(chain_router)
+
+
+@app.exception_handler(ChainUnavailable)
+def chain_unavailable_handler(request: Request, exc: ChainUnavailable):
+    return JSONResponse(status_code=503, content={"detail": "Blockchain node or contract unreachable"})
 
 # ── PDF text extraction ────────────────────────────────────────────────────
 

@@ -16,7 +16,8 @@ COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
 # Files are listed one by one so that no .env or helper script ends up in the image
-COPY backend/main.py backend/validators.py ./
+COPY backend/main.py backend/chain.py backend/validators.py ./
+COPY src/abis/Syncrobil.json /app/src/abis/Syncrobil.json
 
 RUN useradd --create-home --uid 10001 appuser
 USER appuser

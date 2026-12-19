@@ -50,6 +50,9 @@ services:
       dockerfile: backend/Dockerfile
     image: syncrobill-backend
     env_file: backend/.env
+    environment:
+      RPC_URL: http://chain:8545
+      CONTRACT_ADDRESS: *contract-address
     ports:
       - "8000:8000"
     depends_on:
@@ -63,7 +66,7 @@ services:
         VITE_CHAIN_ID: "31337"
         VITE_RPC_URL: http://localhost:8545
         VITE_CONTRACT_ADDRESS: *contract-address
-        VITE_BL_API_URL: http://localhost:8000/validate-bl
+        VITE_API_URL: http://localhost:8000
         VITE_SUPABASE_URL: ${VITE_SUPABASE_URL:-}
         VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY:-}
     image: syncrobill-frontend
