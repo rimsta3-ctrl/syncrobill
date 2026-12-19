@@ -46,6 +46,7 @@ export default function ContractInfo({
   blHash,
   isValidatedByAI,
   forceClosed,
+  refunded,
   loading,
 }) {
   const { t } = useI18n();
@@ -57,14 +58,15 @@ export default function ContractInfo({
   const hasValidatedProof = canShowProgress && Boolean(isValidatedByAI || blHash);
   const hasSettledProof =
     canShowProgress &&
+    !refunded &&
     (Number(status) === 2 ||
       (Number.isFinite(initialDepositedAmount) &&
         Number.isFinite(currentBalance) &&
         currentBalance < initialDepositedAmount));
-  const hasClosedProof = canShowProgress && (Boolean(forceClosed) || Number(status) === 3);
+  const hasClosedProof = canShowProgress && !refunded && (Boolean(forceClosed) || Number(status) === 3);
   const currentStep = getStepperState({
     canShowProgress,
-    status: Number(status),
+    status: refunded ? 1 : Number(status), // a refunded shipment stops at FUNDED
     hasValidatedProof,
     hasSettledProof,
     hasClosedProof,
@@ -129,6 +131,9 @@ export default function ContractInfo({
           </div>
         </div>
       )}
+      {!loading && canShowProgress && refunded ? (
+        <div className="contract-inline-alert">{t("contract.refunded")}</div>
+      ) : null}
       {!loading && canShowProgress && !hasValidatedProof && Number(status) === 1 ? (
         <div className="contract-inline-alert">
           Awaiting AI validation. If the backend rejects the PDF, the flow stays blocked at FUNDED.

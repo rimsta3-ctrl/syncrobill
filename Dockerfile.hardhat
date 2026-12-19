@@ -1,0 +1,21 @@
+# Local Ethereum chain (Hardhat node). The same image also runs the one-shot
+# deployment, see the "chain" and "deploy" services in docker-compose.yml.
+FROM node:20-slim
+
+ENV HARDHAT_DISABLE_TELEMETRY_PROMPT=true
+WORKDIR /app
+RUN chown node:node /app
+USER node
+
+COPY --chown=node:node package.json package-lock.json ./
+RUN npm ci --legacy-peer-deps
+
+COPY --chown=node:node hardhat.config.cjs ./
+COPY --chown=node:node contracts ./contracts
+COPY --chown=node:node scripts ./scripts
+
+# Downloads the Solidity compiler now, so that starting a container needs no network
+RUN npx hardhat compile
+
+EXPOSE 8545
+CMD ["npx", "hardhat", "node", "--hostname", "0.0.0.0"]

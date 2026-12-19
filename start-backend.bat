@@ -18,7 +18,7 @@ python -m pip install -r requirements.txt
 if errorlevel 1 goto :fail
 
 echo Starting Syncrobill FastAPI backend on http://localhost:8000 ...
-python -m uvicorn backend.main:app --reload
+python -m uvicorn main:app --app-dir backend --reload
 goto :eof
 
 :fail

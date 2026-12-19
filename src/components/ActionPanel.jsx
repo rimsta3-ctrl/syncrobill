@@ -6,6 +6,8 @@ export default function ActionPanel({
   setDepositAmount,
   sellerAddress,
   setSellerAddress,
+  deadlineDays,
+  setDeadlineDays,
   blFile,
   onBLFileChange,
   withdrawId,
@@ -16,6 +18,8 @@ export default function ActionPanel({
   onDeposit,
   onSubmitBL,
   onWithdraw,
+  onRefund,
+  canRefund,
   canWithdraw,
   withdrawLocked,
   isSeller,
@@ -28,6 +32,7 @@ export default function ActionPanel({
     pendingAction === "submitBL" ||
     pendingAction === "aiValidation" ||
     pendingAction === "blockchainSignature";
+  const isRefunding = pendingAction === "refund";
   const isWithdrawing = pendingAction === "withdraw";
 
   // Show withdraw ONLY if: AI validated + connected account IS the seller + shipment still active
@@ -75,6 +80,16 @@ export default function ActionPanel({
               onChange={(e) => setDepositAmount(e.target.value)}
             />
           </label>
+          <label>
+            {t("actions.deadlineDays")}
+            <input
+              type="number"
+              value={deadlineDays}
+              min="1"
+              step="1"
+              onChange={(e) => setDeadlineDays(e.target.value)}
+            />
+          </label>
           <button onClick={onDeposit} disabled={isPending} className="btn primary">
             {isDepositing ? (
               <span className="btn-loading">
@@ -85,6 +100,17 @@ export default function ActionPanel({
               t("actions.depositFunds")
             )}
           </button>
+
+          {canRefund ? (
+            <div className="contract-inline-alert" style={{ marginTop: "20px" }}>
+              <div style={{ marginBottom: "10px" }}>
+                {t("actions.refundAvailable")} (#{currentShipmentId})
+              </div>
+              <button onClick={onRefund} disabled={isPending} className="btn secondary">
+                {isRefunding ? t("ui.loading") : t("actions.refund")}
+              </button>
+            </div>
+          ) : null}
         </div>
 
         <div className="section">

@@ -119,6 +119,18 @@ export function useSupabase({ account } = {}) {
     await fetchTransactions();
   };
 
+  // ---------- update after refund ----------
+
+  const recordRefund = async ({ shipmentId }) => {
+    if (!supabase) return;
+    const { error: updateError } = await supabase
+      .from("shipments")
+      .update({ status: "Refunded" })
+      .eq("blockchain_id", Number(shipmentId));
+    if (updateError) console.error("DB sync after refund:", updateError);
+    await fetchTransactions();
+  };
+
   return {
     transactions,
     loadingTransactions,
@@ -127,6 +139,7 @@ export function useSupabase({ account } = {}) {
     recordDeposit,
     recordBLSubmission,
     recordWithdrawal,
+    recordRefund,
     clearError: () => setError(""),
   };
 }

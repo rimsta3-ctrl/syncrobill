@@ -34,6 +34,7 @@ const translations = {
       connect: "Connect MetaMask",
     },
     contract: {
+      refunded: "Funds returned to the importer: no B/L was validated before the deadline.",
       steps: {
         deposit: "Deposit",
         blSubmitted: "B/L Submitted",
@@ -50,6 +51,9 @@ const translations = {
       importer: "Importer Section",
       sellerAddress: "Seller address",
       amountEth: "Amount (ETH)",
+      deadlineDays: "Deadline for the B/L (days)",
+      refund: "Refund deposit",
+      refundAvailable: "Deadline passed without a validated B/L",
       depositFunds: "Deposit funds",
       exporter: "Exporter Section",
       blSha: "B/L SHA-256",
@@ -77,6 +81,7 @@ const translations = {
       status: {
         locked: "Locked",
         released: "Released",
+        refunded: "Refunded",
       },
       priority: {
         actionRequired: "Action required",
@@ -151,6 +156,7 @@ const translations = {
       connect: "Connecter MetaMask",
     },
     contract: {
+      refunded: "Fonds rendus à l'importateur : aucun B/L validé avant la date limite.",
       steps: {
         deposit: "Dépôt",
         blSubmitted: "B/L soumis",
@@ -167,6 +173,9 @@ const translations = {
       importer: "Section importateur",
       sellerAddress: "Adresse du vendeur",
       amountEth: "Montant (ETH)",
+      deadlineDays: "Délai pour le B/L (jours)",
+      refund: "Récupérer le dépôt",
+      refundAvailable: "Date limite dépassée sans B/L validé",
       depositFunds: "Déposer des fonds",
       exporter: "Section exportateur",
       blSha: "SHA-256 du B/L",
@@ -194,6 +203,7 @@ const translations = {
       status: {
         locked: "Bloqué",
         released: "Libéré",
+        refunded: "Remboursé",
       },
       priority: {
         actionRequired: "Action requise",
@@ -268,6 +278,7 @@ const translations = {
       connect: "MetaMask verbinden",
     },
     contract: {
+      refunded: "Mittel an den Importeur zurückgezahlt: kein B/L vor Fristende validiert.",
       steps: {
         deposit: "Einzahlung",
         blSubmitted: "B/L übermittelt",
@@ -284,6 +295,9 @@ const translations = {
       importer: "Importeur-Bereich",
       sellerAddress: "Verkäuferadresse",
       amountEth: "Betrag (ETH)",
+      deadlineDays: "Frist für das B/L (Tage)",
+      refund: "Einzahlung zurückfordern",
+      refundAvailable: "Frist ohne validiertes B/L abgelaufen",
       depositFunds: "Mittel einzahlen",
       exporter: "Exporteur-Bereich",
       blSha: "B/L SHA-256",
@@ -311,6 +325,7 @@ const translations = {
       status: {
         locked: "Gesperrt",
         released: "Freigegeben",
+        refunded: "Erstattet",
       },
       priority: {
         actionRequired: "Aktion erforderlich",
@@ -386,6 +401,7 @@ const translations = {
       connect: "Connetti MetaMask",
     },
     contract: {
+      refunded: "Fondi restituiti all'importatore: nessuna B/L convalidata entro il termine.",
       steps: {
         deposit: "Deposito",
         blSubmitted: "B/L inviato",
@@ -402,6 +418,9 @@ const translations = {
       importer: "Sezione importatore",
       sellerAddress: "Indirizzo del venditore",
       amountEth: "Importo (ETH)",
+      deadlineDays: "Termine per la B/L (giorni)",
+      refund: "Recupera il deposito",
+      refundAvailable: "Termine scaduto senza B/L convalidata",
       depositFunds: "Deposita fondi",
       exporter: "Sezione esportatore",
       blSha: "SHA-256 del B/L",
@@ -429,6 +448,7 @@ const translations = {
       status: {
         locked: "Bloccato",
         released: "Rilasciato",
+        refunded: "Rimborsato",
       },
       priority: {
         actionRequired: "Azione richiesta",
@@ -504,6 +524,7 @@ const translations = {
       connect: "Conectar MetaMask",
     },
     contract: {
+      refunded: "Fondos devueltos al importador: ningún B/L validado antes del plazo.",
       steps: {
         deposit: "Depósito",
         blSubmitted: "B/L enviado",
@@ -520,6 +541,9 @@ const translations = {
       importer: "Sección importador",
       sellerAddress: "Dirección del vendedor",
       amountEth: "Monto (ETH)",
+      deadlineDays: "Plazo para el B/L (días)",
+      refund: "Recuperar el depósito",
+      refundAvailable: "Plazo vencido sin B/L validado",
       depositFunds: "Depositar fondos",
       exporter: "Sección exportador",
       blSha: "SHA-256 del B/L",
@@ -547,6 +571,7 @@ const translations = {
       status: {
         locked: "Bloqueado",
         released: "Liberado",
+        refunded: "Reembolsado",
       },
       priority: {
         actionRequired: "Acción requerida",
@@ -621,6 +646,7 @@ const translations = {
       connect: "ربط MetaMask",
     },
     contract: {
+      refunded: "أعيدت الأموال إلى المستورد: لم تُعتمد أي بوليصة شحن قبل انتهاء المهلة.",
       steps: {
         deposit: "إيداع",
         blSubmitted: "تم إرسال بوليصة الشحن",
@@ -637,6 +663,9 @@ const translations = {
       importer: "قسم المستورد",
       sellerAddress: "عنوان البائع",
       amountEth: "المبلغ (ETH)",
+      deadlineDays: "مهلة تقديم بوليصة الشحن (أيام)",
+      refund: "استرداد الإيداع",
+      refundAvailable: "انتهت المهلة دون بوليصة شحن معتمدة",
       depositFunds: "إيداع الأموال",
       exporter: "قسم المصدّر",
       blSha: "SHA-256 لبوليصة الشحن",
@@ -664,6 +693,7 @@ const translations = {
       status: {
         locked: "مقفل",
         released: "محرر",
+        refunded: "تم الاسترداد",
       },
       priority: {
         actionRequired: "إجراء مطلوب",
